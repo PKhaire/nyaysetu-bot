@@ -14,6 +14,7 @@ from models import (
     BookingFulfillment,
     BookingStatus,
     CaseBrief,
+    Feedback,
     DocumentAnswerRevision,
     DocumentAuditEvent,
     DocumentCapacityReservation,
@@ -1299,7 +1300,7 @@ def test_all_booking_subcategory_lists_stay_within_whatsapp_limit(
         db.close()
 
 
-def test_minimum_case_brief_is_confirmed_before_appointment_dates(
+def test_short_case_brief_moves_to_dates_without_early_consent(
     monkeypatch,
     app_module,
     client,
@@ -1321,8 +1322,6 @@ def test_minimum_case_brief_is_confirmed_before_appointment_dates(
                 "the appropriate legal process."
             )
         },
-        {"interactive_id": "brief_urgency::standard"},
-        {"interactive_id": app_module.BTN_BRIEF_CONFIRM},
     ]
 
     for index, message in enumerate(messages, start=1):
@@ -1339,27 +1338,22 @@ def test_minimum_case_brief_is_confirmed_before_appointment_dates(
     try:
         user = db.get(User, user_id)
         brief = db.query(CaseBrief).one()
-        consent = db.query(UserConsent).filter_by(
-            purpose="ADVOCATE_CASE_BRIEF_SHARING"
-        ).one()
         assert user.flow_state == app_module.ASK_DATE
-        assert brief.status == "CONFIRMED"
-        assert brief.consent_version == app_module.CASE_BRIEF_CONSENT_VERSION
-        assert brief.consented_at is not None
-        assert brief.urgency == "Standard"
+        assert brief.status == "DRAFT"
+        assert brief.consented_at is None
+        assert brief.urgency is None
         assert brief.legal_stage is None
         assert brief.important_dates is None
         assert brief.desired_outcome is None
         assert json.loads(brief.documents_json) == []
         assert brief.opposing_party is None
-        assert consent.policy_version == app_module.CASE_BRIEF_CONSENT_VERSION
-        assert consent.granted is True
+        assert db.query(UserConsent).filter_by(purpose="ADVOCATE_CASE_BRIEF_SHARING").count() == 0
     finally:
         db.close()
     assert transport_spies["list"].call_count >= 1
 
 
-def test_time_sensitive_booking_collects_known_deadline_before_dates(
+def test_description_can_include_deadline_without_urgency_question(
     monkeypatch,
     app_module,
     client,
@@ -1380,9 +1374,6 @@ def test_time_sensitive_booking_collects_known_deadline_before_dates(
                 "response deadline."
             )
         },
-        {"interactive_id": "brief_urgency::time_sensitive"},
-        {"text": "Notice reply is due on 18-09-2026"},
-        {"interactive_id": app_module.BTN_BRIEF_CONFIRM},
     ]
 
     for index, message in enumerate(messages, start=1):
@@ -1400,7 +1391,301 @@ def test_time_sensitive_booking_collects_known_deadline_before_dates(
         user = db.get(User, user_id)
         brief = db.query(CaseBrief).one()
         assert user.flow_state == app_module.ASK_DATE
-        assert brief.important_dates == "Notice reply is due on 18-09-2026"
+        assert "response deadline" in brief.issue_summary
+        assert brief.urgency is None
+        assert brief.important_dates is None
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("summary,expected_state", [
+    ("Property dispute", "ASK_DATE"),
+    ("x" * 700, "ASK_DATE"),
+    ("x" * 701, "ASK_BRIEF_SUMMARY"),
+    ("   ", "ASK_BRIEF_SUMMARY"),
+])
+def test_booking_description_boundaries(monkeypatch, app_module, client, isolated_app_db, transport_spies, summary, expected_state):
+    _secure_whatsapp_route(monkeypatch, app_module)
+    user_id = _create_user(isolated_app_db, flow_state=app_module.ASK_BRIEF_SUMMARY)
+    db = isolated_app_db()
+    db.add(CaseBrief(user_id=user_id, status="DRAFT"))
+    db.commit()
+    db.close()
+    response = _signed_whatsapp_post(client, _whatsapp_payload(message_id="wamid.brief-boundary", text=summary))
+    assert response.status_code == 200
+    db = isolated_app_db()
+    try:
+        assert db.get(User, user_id).flow_state == expected_state
+        assert db.query(UserConsent).filter_by(purpose="ADVOCATE_CASE_BRIEF_SHARING").count() == 0
+    finally:
+        db.close()
+
+
+def test_final_accept_records_brief_sharing_consent(monkeypatch, app_module, client, isolated_app_db, transport_spies):
+    _secure_whatsapp_route(monkeypatch, app_module)
+    user_id = _create_user(isolated_app_db, flow_state=app_module.REVIEW_BOOKING, state_name="Maharashtra", district_name="Pune", category="Civil", subcategory="Other", temp_date="2099-08-03", temp_slot="10_11")
+    db = isolated_app_db()
+    db.add(CaseBrief(user_id=user_id, status="DRAFT", issue_summary="Property dispute"))
+    db.commit()
+    db.close()
+    monkeypatch.setattr(app_module, "create_booking_temp", lambda **kwargs: (None, "No slot available"))
+    response = _signed_whatsapp_post(client, _whatsapp_payload(message_id="wamid.accept-brief", interactive_id=app_module.BTN_REVIEW_PAY))
+    assert response.status_code == 200
+    db = isolated_app_db()
+    try:
+        brief = db.query(CaseBrief).one()
+        consent = db.query(UserConsent).filter_by(purpose="ADVOCATE_CASE_BRIEF_SHARING").one()
+        assert brief.status == "CONFIRMED"
+        assert brief.consented_at is not None
+        assert consent.granted and consent.policy_version == app_module.CASE_BRIEF_CONSENT_VERSION
+    finally:
+        db.close()
+
+
+def test_accepted_review_attaches_confirmed_brief_to_booking(monkeypatch, app_module, client, isolated_app_db, transport_spies):
+    _secure_whatsapp_route(monkeypatch, app_module)
+    user_id = _create_user(isolated_app_db, flow_state=app_module.REVIEW_BOOKING, state_name="Maharashtra", district_name="Pune", category="Civil", subcategory="Other", temp_date="2099-08-03", temp_slot="10_11")
+    db = isolated_app_db()
+    db.add(CaseBrief(user_id=user_id, status="DRAFT", issue_summary="Property dispute"))
+    db.commit()
+    db.close()
+
+    def create_test_booking(**kwargs):
+        booking = Booking(whatsapp_id=kwargs["user"].whatsapp_id, name=kwargs["name"], phone=kwargs["user"].whatsapp_id,
+                          state_name=kwargs["state"], district_name=kwargs["district"], category=kwargs["category"],
+                          subcategory=kwargs["subcategory"], date=date(2099, 8, 3), slot_code=kwargs["slot_code"],
+                          slot_readable="10 AM", amount=499, status=BookingStatus.PENDING)
+        kwargs["db"].add(booking)
+        kwargs["db"].flush()
+        return booking, "https://example.test/payment"
+
+    monkeypatch.setattr(app_module, "create_booking_temp", create_test_booking)
+    response = _signed_whatsapp_post(client, _whatsapp_payload(message_id="wamid.accept-booking", interactive_id=app_module.BTN_REVIEW_PAY))
+    assert response.status_code == 200
+    db = isolated_app_db()
+    try:
+        booking = db.query(Booking).one()
+        brief = db.query(CaseBrief).one()
+        assert brief.status == "CONFIRMED" and brief.booking_id == booking.id
+        assert db.get(User, user_id).flow_state == app_module.WAITING_PAYMENT
+        assert db.query(UserConsent).filter_by(purpose="ADVOCATE_CASE_BRIEF_SHARING").one().granted
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("choice,expected_state", [
+    ("feedback_skip", "NORMAL"),
+    ("BOOK_CONSULT", "REVIEW_SERVICE"),
+])
+def test_feedback_never_blocks_skip_or_booking(monkeypatch, app_module, client, isolated_app_db, transport_spies, choice, expected_state):
+    _secure_whatsapp_route(monkeypatch, app_module)
+    user_id = _create_user(isolated_app_db, flow_state=app_module.ASK_FEEDBACK_RATING)
+    response = _signed_whatsapp_post(client, _whatsapp_payload(message_id="wamid.feedback-navigation", interactive_id=choice))
+    assert response.status_code == 200
+    db = isolated_app_db()
+    try:
+        assert db.get(User, user_id).flow_state == expected_state
+        assert db.query(Feedback).count() == 0
+    finally:
+        db.close()
+
+
+def test_feedback_rating_attaches_to_prompted_booking(monkeypatch, app_module, client, isolated_app_db, transport_spies):
+    _secure_whatsapp_route(monkeypatch, app_module)
+    user_id = _create_user(isolated_app_db, flow_state=app_module.ASK_FEEDBACK_RATING)
+    db = isolated_app_db()
+    user = db.get(User, user_id)
+    bookings = []
+    for day in (1, 2):
+        booking = Booking(whatsapp_id=user.whatsapp_id, name=user.name, phone=user.whatsapp_id,
+                          state_name="Maharashtra", district_name="Pune", category="Civil",
+                          subcategory="Other", date=date(2020, 1, day), slot_code="10_11",
+                          slot_readable="10 AM", amount=499, status=BookingStatus.COMPLETED)
+        db.add(booking)
+        db.flush()
+        db.add(BookingFulfillment(booking_id=booking.id, status="COMPLETED",
+                                  feedback_requested_at=datetime(2020, 1, day)))
+        bookings.append(booking.id)
+    db.commit()
+    db.close()
+    response = _signed_whatsapp_post(client, _whatsapp_payload(message_id="wamid.feedback-specific", interactive_id=f"feedback::{bookings[0]}::5"))
+    assert response.status_code == 200
+    db = isolated_app_db()
+    try:
+        feedback = db.query(Feedback).one()
+        assert json.loads(feedback.context_json)["booking_id"] == bookings[0]
+        assert feedback.rating == 5
+    finally:
+        db.close()
+
+
+def test_next_message_offers_skippable_feedback_after_admin_completion(monkeypatch, app_module, client, isolated_app_db, transport_spies):
+    _secure_whatsapp_route(monkeypatch, app_module)
+    user_id = _create_user(isolated_app_db, flow_state=app_module.NORMAL)
+    db = isolated_app_db()
+    user = db.get(User, user_id)
+    booking = Booking(whatsapp_id=user.whatsapp_id, name=user.name, phone=user.whatsapp_id,
+                      state_name="Maharashtra", district_name="Pune", category="Civil",
+                      subcategory="Other", date=date(2020, 1, 1), slot_code="10_11",
+                      slot_readable="10 AM", amount=499, status=BookingStatus.COMPLETED)
+    db.add(booking)
+    db.flush()
+    booking_id = booking.id
+    db.add(BookingFulfillment(booking_id=booking_id, status="COMPLETED", completed_at=datetime(2020, 1, 1)))
+    db.commit()
+    db.close()
+    response = _signed_whatsapp_post(client, _whatsapp_payload(message_id="wamid.feedback-offer", text="Hi"))
+    assert response.status_code == 200
+    rows = transport_spies["list"].call_args.kwargs["rows"]
+    assert any(row["id"] == "feedback_skip" for row in rows)
+    assert any(row["id"] == f"feedback::{booking_id}::5" for row in rows)
+    response = _signed_whatsapp_post(client, _whatsapp_payload(message_id="wamid.feedback-skip", interactive_id="feedback_skip"))
+    assert response.status_code == 200
+    db = isolated_app_db()
+    try:
+        assert db.get(User, user_id).flow_state == app_module.NORMAL
+        assert db.query(BookingFulfillment).one().feedback_requested_at is not None
+        assert db.query(Feedback).count() == 0
+    finally:
+        db.close()
+
+
+def test_admin_completion_then_customer_message_offers_feedback(monkeypatch, app_module, client, isolated_app_db, transport_spies):
+    import admin
+
+    _secure_whatsapp_route(monkeypatch, app_module)
+    monkeypatch.setattr(admin, "SessionLocal", isolated_app_db)
+    monkeypatch.setattr(admin, "ADMIN_TOKEN", "admin-test-token")
+    user_id = _create_user(isolated_app_db, flow_state=app_module.PAYMENT_CONFIRMED)
+    db = isolated_app_db()
+    user = db.get(User, user_id)
+    booking = Booking(whatsapp_id=user.whatsapp_id, name=user.name, phone=user.whatsapp_id,
+                      state_name="Maharashtra", district_name="Pune", category="Civil",
+                      subcategory="Other", date=date(2020, 1, 1), slot_code="10_11",
+                      slot_readable="10 AM", amount=499, status=BookingStatus.PAID)
+    db.add(booking)
+    db.flush()
+    booking_id = booking.id
+    db.add(BookingFulfillment(booking_id=booking_id, status="CONFIRMED", assigned_to="Test Advocate"))
+    db.commit()
+    db.close()
+    completed = client.patch(f"/admin/fulfillments/{booking_id}",
+                             headers={"Authorization": "Bearer admin-test-token", "X-Operator-ID": "ops@example.test"},
+                             json={"status": "COMPLETED", "operator_notes": "Consultation completed."})
+    assert completed.status_code == 200
+    response = _signed_whatsapp_post(client, _whatsapp_payload(message_id="wamid.admin-completed-feedback", text="Hi"))
+    assert response.status_code == 200
+    db = isolated_app_db()
+    try:
+        assert db.get(User, user_id).flow_state == app_module.ASK_FEEDBACK_RATING
+        assert db.query(BookingFulfillment).one().feedback_requested_at is not None
+        assert any(row["id"] == f"feedback::{booking_id}::5" for row in transport_spies["list"].call_args.kwargs["rows"])
+    finally:
+        db.close()
+
+
+def test_rejected_feedback_delivery_remains_eligible(monkeypatch, app_module, isolated_app_db, transport_spies):
+    user_id = _create_user(isolated_app_db, flow_state=app_module.PAYMENT_CONFIRMED)
+    db = isolated_app_db()
+    try:
+        user = db.get(User, user_id)
+        booking = Booking(whatsapp_id=user.whatsapp_id, name=user.name, phone=user.whatsapp_id,
+                          state_name="Maharashtra", district_name="Pune", category="Civil", subcategory="Other",
+                          date=date(2020, 1, 1), slot_code="10_11", slot_readable="10 AM", amount=499,
+                          status=BookingStatus.COMPLETED)
+        db.add(booking)
+        db.flush()
+        fulfillment = BookingFulfillment(booking_id=booking.id, status="COMPLETED")
+        db.add(fulfillment)
+        db.commit()
+        transport_spies["list"].side_effect = app_module.WhatsAppDeliveryError("rejected")
+        with pytest.raises(app_module.WhatsAppDeliveryError):
+            app_module.close_completed_consultation(db, user, user.whatsapp_id)
+        assert fulfillment.feedback_requested_at is None
+        assert user.flow_state == app_module.PAYMENT_CONFIRMED
+    finally:
+        db.close()
+
+
+def test_feedback_does_not_interrupt_another_active_paid_booking(monkeypatch, app_module, client, isolated_app_db, transport_spies):
+    _secure_whatsapp_route(monkeypatch, app_module)
+    close_feedback = MagicMock(return_value=False)
+    monkeypatch.setattr(app_module, "close_completed_consultation", close_feedback)
+    user_id = _create_user(isolated_app_db, flow_state=app_module.PAYMENT_CONFIRMED)
+    db = isolated_app_db()
+    user = db.get(User, user_id)
+    for booked_date, status in [(date(2099, 1, 1), BookingStatus.PAID), (date(2020, 1, 1), BookingStatus.COMPLETED)]:
+        db.add(Booking(whatsapp_id=user.whatsapp_id, name=user.name, phone=user.whatsapp_id,
+                       state_name="Maharashtra", district_name="Pune", category="Civil", subcategory="Other",
+                       date=booked_date, slot_code="10_11", slot_readable="10 AM", amount=499, status=status))
+    db.commit()
+    db.close()
+    response = _signed_whatsapp_post(client, _whatsapp_payload(message_id="wamid.active-paid-protection", text="Hi"))
+    assert response.status_code == 200
+    close_feedback.assert_not_called()
+
+
+def test_retryable_feedback_failure_queues_delivery_and_preserves_rating_state(monkeypatch, app_module, client, isolated_app_db, transport_spies):
+    _secure_whatsapp_route(monkeypatch, app_module)
+    monkeypatch.setattr(app_module, "submit_outbox_job", MagicMock())
+    user_id = _create_user(isolated_app_db, flow_state=app_module.PAYMENT_CONFIRMED)
+    db = isolated_app_db()
+    user = db.get(User, user_id)
+    booking = Booking(whatsapp_id=user.whatsapp_id, name=user.name, phone=user.whatsapp_id,
+                      state_name="Maharashtra", district_name="Pune", category="Civil", subcategory="Other",
+                      date=date(2020, 1, 1), slot_code="10_11", slot_readable="10 AM", amount=499,
+                      status=BookingStatus.COMPLETED)
+    db.add(booking)
+    db.flush()
+    db.add(BookingFulfillment(booking_id=booking.id, status="COMPLETED"))
+    db.commit()
+    db.close()
+    transport_spies["list"].side_effect = app_module.WhatsAppDeliveryError(
+        "temporary", operation="list", payload={"to": "919911112222", "header": "Feedback", "body": "Rate", "rows": []}, retryable=True)
+    response = _signed_whatsapp_post(client, _whatsapp_payload(message_id="wamid.feedback-retry", text="Hi"))
+    assert response.status_code == 200
+    assert response.get_json()["status"] == "delivery_queued"
+    db = isolated_app_db()
+    try:
+        assert db.get(User, user_id).flow_state == app_module.ASK_FEEDBACK_RATING
+        assert db.query(BookingFulfillment).one().feedback_requested_at is not None
+        assert db.query(OutboxJob).count() == 1
+    finally:
+        db.close()
+
+
+def test_unasked_safety_is_not_reported_as_none_disclosed(monkeypatch, app_module, transport_spies):
+    user = User(id=1, whatsapp_id="919911112222", case_id="TEST-SAFETY", language="en")
+    brief = CaseBrief(user_id=1, status="CONFIRMED", issue_summary="Test issue", safety_concerns=None, documents_json="[]")
+    app_module.send_case_brief_review(MagicMock(), user, user.whatsapp_id, brief)
+    review = transport_spies["text"].call_args.args[1]
+    assert "Not asked or assessed" in review
+
+
+def test_customer_can_edit_issue_and_return_to_review(monkeypatch, app_module, client, isolated_app_db, transport_spies):
+    _secure_whatsapp_route(monkeypatch, app_module)
+    chosen_date = (datetime.now(timezone.utc) + timedelta(days=1)).date().isoformat()
+    user_id = _create_user(isolated_app_db, flow_state=app_module.REVIEW_BOOKING,
+                           state_name="Maharashtra", district_name="Pune", category="Civil", subcategory="Other",
+                           temp_date=chosen_date, temp_slot="3_4")
+    db = isolated_app_db()
+    db.add(CaseBrief(user_id=user_id, status="DRAFT", issue_summary="Original issue"))
+    db.commit()
+    db.close()
+    for index, message in enumerate([
+        {"interactive_id": app_module.BTN_REVIEW_EDIT},
+        {"interactive_id": app_module.BTN_REVIEW_EDIT_ISSUE},
+        {"text": "Updated issue"},
+    ]):
+        response = _signed_whatsapp_post(client, _whatsapp_payload(message_id=f"wamid.edit-issue-{index}", **message))
+        assert response.status_code == 200
+    db = isolated_app_db()
+    try:
+        user = db.get(User, user_id)
+        assert user.flow_state == app_module.REVIEW_BOOKING
+        assert user.temp_date == chosen_date and user.temp_slot == "3_4"
+        assert db.query(CaseBrief).one().issue_summary == "Updated issue"
+        assert db.query(UserConsent).filter_by(purpose="ADVOCATE_CASE_BRIEF_SHARING").count() == 0
     finally:
         db.close()
 
@@ -1743,8 +2028,8 @@ def test_booking_home_action_shows_scope_before_collecting_details(
 
     prompt = transport_spies["buttons"].call_args.args[1]
     assert str(app_module.BOOKING_PRICE) in prompt
-    assert "minutes" in prompt.lower()
-    assert "after payment" in prompt.lower()
+    assert "emergency" in prompt.lower()
+    assert "urgency" not in prompt.lower()
 
 
 def test_legal_guides_form_a_multilingual_tree_with_feedback_and_booking(
@@ -1836,6 +2121,12 @@ def test_slot_selection_requires_review_before_payment_link_creation(
             datetime.now(timezone.utc) + timedelta(days=1)
         ).date().isoformat(),
     )
+    db = isolated_app_db()
+    try:
+        db.add(CaseBrief(user_id=user_id, status="DRAFT", issue_summary="Property dispute"))
+        db.commit()
+    finally:
+        db.close()
 
     response = _signed_whatsapp_post(
         client,
@@ -1868,6 +2159,7 @@ def test_long_booking_review_keeps_policy_and_consent_before_pay(
     monkeypatch.setattr(app_module, "send_text", sent_text)
     monkeypatch.setattr(app_module, "send_buttons", sent_buttons)
     monkeypatch.setattr(app_module, "PRIVACY_POLICY_URL", "https://example.test/privacy")
+    monkeypatch.setattr(app_module, "_latest_unattached_case_brief", lambda db, user: SimpleNamespace(issue_summary="Property dispute"))
     user = SimpleNamespace(
         language=language, name="A" * 800, category="Criminal",
         district_name="Pune", state_name="Maharashtra",
@@ -1882,22 +2174,8 @@ def test_long_booking_review_keeps_policy_and_consent_before_pay(
     assert app_module.BOOKING_TERMS_VERSION in review
     assert str(app_module.BOOKING_PRICE) in review
     assert "https://example.test/privacy" in review
-    assert review.endswith(
-        app_module.t(user, "review_before_payment", **{
-            "name": user.name,
-            "category": app_module.get_category_label(user.category, user),
-            "district": user.district_name,
-            "state": user.state_name,
-            "date": app_module.format_date_readable(user.temp_date),
-            "slot": app_module.SLOT_MAP[user.temp_slot],
-            "amount": app_module.BOOKING_PRICE,
-            "terms_url": app_module.TERMS_OF_SERVICE_URL or "N/A",
-            "refund_url": app_module.REFUND_POLICY_URL or "N/A",
-            "cancellation_url": app_module.CANCELLATION_POLICY_URL or "N/A",
-            "privacy_url": app_module.PRIVACY_POLICY_URL,
-            "policy_version": app_module.BOOKING_TERMS_VERSION,
-        })[-100:]
-    )
+    assert "Property dispute" in review
+    assert app_module.CASE_BRIEF_CONSENT_VERSION in review
     buttons = sent_buttons.call_args.args[2]
     assert any(button["id"] == app_module.BTN_REVIEW_PAY for button in buttons)
     assert len(sent_buttons.call_args.args[1]) <= 1024
@@ -1909,6 +2187,7 @@ def test_extremely_long_booking_review_never_offers_payment(
     sent_buttons = MagicMock()
     monkeypatch.setattr(app_module, "send_text", MagicMock())
     monkeypatch.setattr(app_module, "send_buttons", sent_buttons)
+    monkeypatch.setattr(app_module, "_latest_unattached_case_brief", lambda db, user: SimpleNamespace(issue_summary="Property dispute"))
     user = SimpleNamespace(
         language="en", name="A" * 5000, category="Criminal",
         district_name="Pune", state_name="Maharashtra",
@@ -1927,6 +2206,7 @@ def test_failed_long_review_delivery_does_not_enable_payment(
     monkeypatch.setattr(app_module, "send_text", MagicMock(side_effect=RuntimeError))
     sent_buttons = MagicMock()
     monkeypatch.setattr(app_module, "send_buttons", sent_buttons)
+    monkeypatch.setattr(app_module, "_latest_unattached_case_brief", lambda db, user: SimpleNamespace(issue_summary="Property dispute"))
     user = SimpleNamespace(
         language="en", name="A" * 800, category="Criminal",
         district_name="Pune", state_name="Maharashtra",

@@ -637,6 +637,8 @@ FLOW_VERIFY_DETAILS = "VERIFY_DETAILS"
 ASK_AI_CONSENT = "ASK_AI_CONSENT"
 REVIEW_SERVICE = "REVIEW_SERVICE"
 REVIEW_BOOKING = "REVIEW_BOOKING"
+REVIEW_BOOKING_EDIT = "REVIEW_BOOKING_EDIT"
+EDIT_BOOKING_SUMMARY = "EDIT_BOOKING_SUMMARY"
 ASK_SUPPORT_MESSAGE = "ASK_SUPPORT_MESSAGE"
 ASK_FEEDBACK_RATING = "ASK_FEEDBACK_RATING"
 ASK_FEEDBACK_COMMENT = "ASK_FEEDBACK_COMMENT"
@@ -657,6 +659,9 @@ BTN_PREP_BRIEF_EDIT = "prepared_brief_edit"
 BTN_PREP_BRIEF_SKIP = "prepared_brief_skip"
 BTN_REVIEW_PAY = "review_pay"
 BTN_REVIEW_CHANGE_TIME = "review_change_time"
+BTN_REVIEW_EDIT = "review_edit"
+BTN_REVIEW_EDIT_ISSUE = "review_edit_issue"
+BTN_REVIEW_EDIT_BACK = "review_edit_back"
 BTN_REVIEW_CANCEL = "review_cancel"
 BTN_SUPPORT_CANCEL = "support_cancel"
 
@@ -1659,7 +1664,7 @@ def send_minimum_case_brief_review(db, user, wa_id, brief) -> None:
             summary=brief.issue_summary or "N/A",
             urgency=brief.urgency or "N/A",
             deadline=brief.important_dates or "None disclosed",
-            safety=brief.safety_concerns or "None disclosed",
+            safety=brief.safety_concerns or t(user, "brief_safety_not_assessed"),
         ),
     )
     send_buttons(
@@ -1708,7 +1713,7 @@ def send_case_brief_review(
             dates=brief.important_dates or "N/A",
             outcome=brief.desired_outcome or "N/A",
             urgency=brief.urgency or "N/A",
-            safety=brief.safety_concerns or "None disclosed",
+            safety=brief.safety_concerns or t(user, "brief_safety_not_assessed"),
             documents=", ".join(documents) if documents else "None",
             opposing_party=brief.opposing_party or "None disclosed",
         ),
@@ -1845,6 +1850,12 @@ def begin_booking_scope_review(db, user, wa_id) -> None:
 
 
 def send_booking_review(db, user, wa_id) -> bool:
+    brief = _latest_unattached_case_brief(db, user)
+    if not brief or not brief.issue_summary:
+        user.flow_state = ASK_BRIEF_SUMMARY
+        db.commit()
+        send_text(wa_id, t(user, "brief_summary_prompt"))
+        return False
     review = t(
         user,
         "review_before_payment",
@@ -1860,6 +1871,11 @@ def send_booking_review(db, user, wa_id) -> bool:
         cancellation_url=CANCELLATION_POLICY_URL or "N/A",
         privacy_url=PRIVACY_POLICY_URL or "N/A",
         policy_version=BOOKING_TERMS_VERSION,
+    )
+    review += "\n\n" + t(user, "booking_issue_summary", summary=brief.issue_summary)
+    review += "\n\n" + t(
+        user, "booking_brief_consent", consent_version=CASE_BRIEF_CONSENT_VERSION,
+        privacy_url=PRIVACY_POLICY_URL or "N/A",
     )
     if len(review) > TEXT_BODY_MAX:
         # Never offer payment if a complete review cannot be displayed.
@@ -1881,8 +1897,8 @@ def send_booking_review(db, user, wa_id) -> bool:
         [
             {"id": BTN_REVIEW_PAY, "title": t(user, "pay_now")},
             {
-                "id": BTN_REVIEW_CHANGE_TIME,
-                "title": t(user, "change_time"),
+                "id": BTN_REVIEW_EDIT,
+                "title": t(user, "booking_edit"),
             },
             {"id": BTN_REVIEW_CANCEL, "title": t(user, "cancel_booking")},
         ],
@@ -1968,7 +1984,7 @@ def send_available_slots(db, user, wa_id, date_str: str) -> bool:
     return True
 
 
-def feedback_rows(user) -> list[dict[str, str]]:
+def feedback_rows(user, booking_id=None) -> list[dict[str, str]]:
     labels = {
         5: "5 ⭐ Excellent",
         4: "4 ⭐ Good",
@@ -1976,14 +1992,16 @@ def feedback_rows(user) -> list[dict[str, str]]:
         2: "2 ⭐ Needs work",
         1: "1 ⭐ Poor",
     }
-    return [
+    rows = [
         {
-            "id": f"feedback::{rating}",
+            "id": f"feedback::{booking_id}::{rating}" if booking_id else f"feedback::{rating}",
             "title": label,
             "description": t(user, "feedback_row_desc"),
         }
         for rating, label in labels.items()
     ]
+    rows.append({"id": "feedback_skip", "title": t(user, "feedback_skip"), "description": ""})
+    return rows
 
 # =================================================
 # CATEGORY & SUB-CATEGORY HELPERS
@@ -2242,26 +2260,34 @@ def close_completed_consultation(db, user, wa_id) -> bool:
     if booking_end is None or datetime.now(IST) < booking_end:
         return False
 
+    try:
+        send_list_picker(
+            wa_id,
+            header=t(user, "feedback_header"),
+            body=t(user, "feedback_prompt"),
+            section_title=t(user, "feedback_section"),
+            rows=feedback_rows(user, completed_booking.id),
+        )
+    except WhatsAppDeliveryError as exc:
+        if exc.retryable:
+            # The webhook failure handler persists these changes together with
+            # the queued delivery. Rejected/ambiguous sends stay eligible for
+            # another offer on a later message.
+            fulfillment.feedback_requested_at = utc_now()
+            user.flow_state = ASK_FEEDBACK_RATING
+            user.ai_enabled = False
+            clear_booking_draft(user)
+        raise
+
     fulfillment.feedback_requested_at = utc_now()
     user.flow_state = ASK_FEEDBACK_RATING
     user.ai_enabled = False
     clear_booking_draft(user)
     db.commit()
-
     record_event(
         "consultation_completed",
-        {
-            "booking_id": completed_booking.id,
-            "category": completed_booking.category,
-        },
+        {"booking_id": completed_booking.id, "category": completed_booking.category},
         user_id=user.id,
-    )
-    send_list_picker(
-        wa_id,
-        header=t(user, "feedback_header"),
-        body=t(user, "feedback_prompt"),
-        section_title=t(user, "feedback_section"),
-        rows=feedback_rows(user),
     )
     return True
 
@@ -3145,8 +3171,30 @@ def webhook():
             send_home(wa_id, user)
             return jsonify({"status": "advocate_intake_invalid"}), 200
 
-        if close_completed_consultation(db, user, wa_id):
+        feedback_eligible_state = user.flow_state == NORMAL
+        if user.flow_state == PAYMENT_CONFIRMED:
+            most_recent_booking = latest_booking(db, wa_id)
+            paid_bookings = db.query(Booking).filter(
+                Booking.whatsapp_id == wa_id, Booking.status == BookingStatus.PAID
+            ).all()
+            active_paid_booking = any(
+                end is not None and datetime.now(IST) <= end
+                for _, end in (get_booking_window(booking) for booking in paid_bookings)
+            )
+            feedback_eligible_state = bool(
+                most_recent_booking
+                and most_recent_booking.status == BookingStatus.COMPLETED
+                and not active_paid_booking
+            )
+        if feedback_eligible_state and not interactive_id and close_completed_consultation(db, user, wa_id):
             return jsonify({"status": "ok"}), 200
+
+        if user.flow_state in {ASK_FEEDBACK_RATING, ASK_FEEDBACK_COMMENT} and (
+            interactive_id in set(HOME_BUTTON_IDS.values()) | {BTN_BOOK_CONSULT, BTN_ASK_AI, "book_now"}
+            or lower_text in HOME_KEYWORDS
+        ):
+            user.flow_state = NORMAL
+            db.commit()
 
         # =================================================
         # PERSISTENT HOME & SELF-SERVICE NAVIGATION
@@ -4043,20 +4091,45 @@ def webhook():
         # PRIVATE POST-CONSULTATION FEEDBACK
         # =================================================
         if user.flow_state == ASK_FEEDBACK_RATING:
+            if interactive_id == "feedback_skip":
+                user.flow_state = NORMAL
+                db.commit()
+                send_home(wa_id, user)
+                return jsonify({"status": "ok"}), 200
             if interactive_id and interactive_id.startswith("feedback::"):
                 try:
-                    rating = int(interactive_id.split("::", 1)[1])
+                    parts = interactive_id.split("::")
+                    if len(parts) not in (2, 3):
+                        raise ValueError("invalid feedback selection")
+                    rating = int(parts[-1])
+                    booking_id = int(parts[1]) if len(parts) == 3 else None
+                    if booking_id is not None and booking_id <= 0:
+                        raise ValueError("invalid booking identifier")
                 except (TypeError, ValueError):
                     rating = 0
                 if rating not in range(1, 6):
                     send_text(wa_id, t(user, "invalid_selection"))
                     return jsonify({"status": "ok"}), 200
 
-                booking = latest_booking_with_statuses(
-                    db,
-                    wa_id,
-                    (BookingStatus.COMPLETED,),
-                )
+                booking = (db.query(Booking).join(BookingFulfillment)
+                    .filter(Booking.whatsapp_id == wa_id,
+                            Booking.status == BookingStatus.COMPLETED,
+                            BookingFulfillment.feedback_requested_at.is_not(None))
+                    .filter(Booking.id == booking_id if booking_id else True)
+                    .order_by(BookingFulfillment.feedback_requested_at.desc()).first())
+                if not booking:
+                    send_text(wa_id, t(user, "invalid_selection"))
+                    return jsonify({"status": "ok"}), 200
+                for previous in db.query(Feedback).filter(Feedback.user_id == user.id).all():
+                    try:
+                        already_rated = json.loads(previous.context_json or "{}").get("booking_id") == booking.id
+                    except (TypeError, ValueError, AttributeError):
+                        already_rated = False
+                    if already_rated:
+                        user.flow_state = NORMAL
+                        db.commit()
+                        send_home(wa_id, user)
+                        return jsonify({"status": "ok"}), 200
                 feedback = Feedback(
                     user_id=user.id,
                     rating=rating,
@@ -4080,12 +4153,16 @@ def webhook():
                 )
                 return jsonify({"status": "ok"}), 200
 
+            requested = (db.query(Booking).join(BookingFulfillment)
+                .filter(Booking.whatsapp_id == wa_id, Booking.status == BookingStatus.COMPLETED,
+                        BookingFulfillment.feedback_requested_at.is_not(None))
+                .order_by(BookingFulfillment.feedback_requested_at.desc()).first())
             send_list_picker(
                 wa_id,
                 header=t(user, "feedback_header"),
                 body=t(user, "feedback_body"),
                 section_title=t(user, "feedback_section"),
-                rows=feedback_rows(user),
+                rows=feedback_rows(user, requested.id if requested else None),
             )
             return jsonify({"status": "ok"}), 200
 
@@ -4845,17 +4922,25 @@ def webhook():
         # -------------------------------
         # Structured case brief
         # -------------------------------
-        if user.flow_state == ASK_BRIEF_SUMMARY:
+        if user.flow_state in {ASK_BRIEF_SUMMARY, EDIT_BOOKING_SUMMARY}:
             brief = _latest_unattached_case_brief(db, user)
             summary = (text_body or "").strip()
             if not brief:
                 begin_case_brief(db, user, wa_id)
                 return jsonify({"status": "ok"}), 200
-            if interactive_id or not 20 <= len(summary) <= 700:
+            if interactive_id or not 1 <= len(summary) <= 700:
                 send_text(wa_id, t(user, "brief_summary_retry"))
                 return jsonify({"status": "ok"}), 200
             brief.issue_summary = summary
-            send_case_brief_urgency(db, user, wa_id)
+            brief.urgency = None
+            brief.safety_concerns = None
+            if user.flow_state == EDIT_BOOKING_SUMMARY:
+                db.commit()
+                send_booking_review(db, user, wa_id)
+                return jsonify({"status": "ok"}), 200
+            user.flow_state = ASK_DATE
+            db.commit()
+            send_available_dates(db, user, wa_id)
             return jsonify({"status": "ok"}), 200
 
         if user.flow_state == ASK_BRIEF_DEADLINE:
@@ -5213,7 +5298,24 @@ def webhook():
         # -------------------------------
         # Review before creating payment link
         # -------------------------------
-        if user.flow_state == REVIEW_BOOKING:
+        if user.flow_state in {REVIEW_BOOKING, REVIEW_BOOKING_EDIT}:
+            if interactive_id == BTN_REVIEW_EDIT:
+                user.flow_state = REVIEW_BOOKING_EDIT
+                db.commit()
+                send_buttons(wa_id, t(user, "booking_edit_prompt"), [
+                    {"id": BTN_REVIEW_EDIT_ISSUE, "title": t(user, "booking_edit_issue")},
+                    {"id": BTN_REVIEW_CHANGE_TIME, "title": t(user, "change_time")},
+                    {"id": BTN_REVIEW_EDIT_BACK, "title": t(user, "booking_edit_back")},
+                ])
+                return jsonify({"status": "ok"}), 200
+            if user.flow_state == REVIEW_BOOKING_EDIT and interactive_id == BTN_REVIEW_EDIT_ISSUE:
+                user.flow_state = EDIT_BOOKING_SUMMARY
+                db.commit()
+                send_text(wa_id, t(user, "brief_summary_prompt"))
+                return jsonify({"status": "ok"}), 200
+            if interactive_id == BTN_REVIEW_EDIT_BACK:
+                send_booking_review(db, user, wa_id)
+                return jsonify({"status": "ok"}), 200
             if interactive_id == BTN_REVIEW_CHANGE_TIME:
                 user.temp_slot = None
                 user.flow_state = ASK_DATE
@@ -5231,9 +5333,23 @@ def webhook():
                 record_event("booking_cancelled_before_payment", user_id=user.id)
                 return jsonify({"status": "ok"}), 200
 
-            if interactive_id != BTN_REVIEW_PAY:
+            if user.flow_state != REVIEW_BOOKING or interactive_id != BTN_REVIEW_PAY:
                 send_booking_review(db, user, wa_id)
                 return jsonify({"status": "ok"}), 200
+
+            brief = _latest_unattached_case_brief(db, user)
+            if not brief or not brief.issue_summary:
+                user.flow_state = ASK_BRIEF_SUMMARY
+                db.commit()
+                send_text(wa_id, t(user, "brief_summary_prompt"))
+                return jsonify({"status": "ok"}), 200
+            now = utc_now()
+            brief.status = "CONFIRMED"
+            brief.consent_version = CASE_BRIEF_CONSENT_VERSION
+            brief.consented_at = now
+            brief.confirmed_at = now
+            record_user_consent(db, user, purpose="ADVOCATE_CASE_BRIEF_SHARING",
+                                policy_version=CASE_BRIEF_CONSENT_VERSION)
 
             record_user_consent(
                 db,
