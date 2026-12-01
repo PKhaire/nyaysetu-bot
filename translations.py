@@ -1652,3 +1652,41 @@ for _locale in ("en", "hi", "mr"):
     TRANSLATIONS[_locale].update(
         APP_DOCUMENT_TRANSLATION_OVERRIDES.get(_locale, {})
     )
+
+# Streamlined consultation booking copy, applied after other overrides.
+TRANSLATIONS["en"].update({
+    "brief_safety_not_assessed": "Not asked or assessed",
+    "booking_edit": "Edit booking",
+    "booking_edit_prompt": "What would you like to change?",
+    "booking_edit_issue": "Issue description",
+    "booking_edit_back": "Back to review",
+    "brief_summary_prompt": "Please briefly describe your legal issue. Do not share identity numbers, passwords, bank details or document images.",
+    "brief_summary_retry": "Please enter a brief description. If it is very long, shorten it and try again.",
+    "booking_issue_summary": "Issue: {summary}",
+    "booking_brief_consent": "By choosing Accept & Pay, you allow NyaySetu to share this issue summary with the registered advocate assigned after payment. Consent version: {consent_version}\nPrivacy: {privacy_url}",
+    "booking_scope": "A NyaySetu consultation costs *₹{amount}*. The booking connects you with the legal-support team for your selected date and time; outcomes are not guaranteed. NyaySetu is not an emergency service. In immediate danger, contact local emergency services. Would you like to continue?",
+})
+TRANSLATIONS["hi"].update({
+    "brief_safety_not_assessed": "न पूछा गया, न आकलन हुआ",
+    "booking_edit": "बुकिंग बदलें",
+    "booking_edit_prompt": "आप क्या बदलना चाहेंगे?",
+    "booking_edit_issue": "समस्या विवरण",
+    "booking_edit_back": "समीक्षा पर लौटें",
+    "brief_summary_prompt": "कृपया अपनी कानूनी समस्या संक्षेप में बताएं। पहचान नंबर, पासवर्ड, बैंक विवरण या दस्तावेज़ की तस्वीरें न भेजें।",
+    "brief_summary_retry": "कृपया समस्या का संक्षिप्त विवरण लिखें। विवरण बहुत लंबा हो तो उसे छोटा करके फिर भेजें।",
+    "booking_issue_summary": "समस्या: {summary}",
+    "booking_brief_consent": "Accept & Pay चुनकर आप भुगतान के बाद नियुक्त पंजीकृत वकील के साथ यह विवरण साझा करने की अनुमति देते हैं। सहमति संस्करण: {consent_version}\nगोपनीयता: {privacy_url}",
+    "booking_scope": "NyaySetu परामर्श का शुल्क *₹{amount}* है। बुकिंग आपको चुने हुए दिन और समय पर कानूनी सहायता टीम से जोड़ती है; परिणाम की गारंटी नहीं है। NyaySetu आपातकालीन सेवा नहीं है। तत्काल खतरे में स्थानीय आपातकालीन सेवा से संपर्क करें। क्या आप आगे बढ़ना चाहते हैं?",
+})
+TRANSLATIONS["mr"].update({
+    "brief_safety_not_assessed": "विचारलेले किंवा तपासलेले नाही",
+    "booking_edit": "बुकिंग बदला",
+    "booking_edit_prompt": "तुम्हाला काय बदलायचे आहे?",
+    "booking_edit_issue": "समस्येचे वर्णन",
+    "booking_edit_back": "पुनरावलोकनाकडे",
+    "brief_summary_prompt": "कृपया तुमची कायदेशीर समस्या थोडक्यात सांगा. ओळख क्रमांक, पासवर्ड, बँक तपशील किंवा कागदपत्रांचे फोटो पाठवू नका.",
+    "brief_summary_retry": "कृपया समस्येचे थोडक्यात वर्णन करा. वर्णन खूप मोठे असल्यास ते कमी करून पुन्हा पाठवा.",
+    "booking_issue_summary": "समस्या: {summary}",
+    "booking_brief_consent": "Accept & Pay निवडून तुम्ही पेमेंटनंतर नियुक्त नोंदणीकृत वकिलासोबत ही माहिती शेअर करण्यास संमती देता. संमती आवृत्ती: {consent_version}\nगोपनीयता: {privacy_url}",
+    "booking_scope": "न्यायसेतू सल्लामसलतीचे शुल्क *₹{amount}* आहे. निवडलेल्या तारखेला आणि वेळी बुकिंग तुम्हाला कायदेशीर-सहाय्य टीमशी जोडते; निकालाची हमी नाही. न्यायसेतू ही आपत्कालीन सेवा नाही. तातडीचा धोका असल्यास स्थानिक आपत्कालीन सेवेशी संपर्क करा. पुढे जायचे आहे का?",
+})
