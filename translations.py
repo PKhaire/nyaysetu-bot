@@ -339,7 +339,7 @@ TRANSLATIONS = {
         "booking_cancelled_before_payment": "Booking cancelled. No payment link was created.",
         "payment_waiting_help": (
             "Your appointment is being held while payment is pending. Use the secure "
-            "link below, check the latest status, or create a support request."
+            "link above, check the latest status, or create a support request."
         ),
         "check_payment_status": "Check Status",
         "payment_help": "Payment Help",
