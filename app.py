@@ -1930,6 +1930,11 @@ def send_pending_payment_options(user, wa_id, booking=None) -> None:
         )
         return
 
+    if payment_link:
+        send_text(
+            wa_id,
+            f"💳 {t(user, 'payment_link_text')}\n{payment_link}",
+        )
     send_buttons(
         wa_id,
         t(user, "payment_waiting_help"),
@@ -1944,11 +1949,6 @@ def send_pending_payment_options(user, wa_id, booking=None) -> None:
             },
         ],
     )
-    if payment_link:
-        send_text(
-            wa_id,
-            f"💳 {t(user, 'payment_link_text')}\n{payment_link}",
-        )
 
 
 def send_available_dates(db, user, wa_id) -> bool:
@@ -3199,14 +3199,26 @@ def webhook():
         # =================================================
         # PERSISTENT HOME & SELF-SERVICE NAVIGATION
         # =================================================
+        if user.flow_state == ASK_SUPPORT_MESSAGE and (
+            interactive_id in {HOME_BUTTON_IDS["book"], BTN_BOOK_CONSULT, "book_now"}
+            or (not interactive_id and is_booking_intent(lower_text))
+        ):
+            # Explicit navigation is not a support description. Reuse the
+            # booking-menu handler below so pending/paid booking guards apply.
+            user.flow_state = NORMAL
+            if not interactive_id:
+                interactive_id = HOME_BUTTON_IDS["book"]
+            db.commit()
+
         if user.welcome_sent and lower_text in HOME_KEYWORDS:
             if user.flow_state in {
+                ASK_SUPPORT_MESSAGE,
                 DOCUMENT_STUDIO_QUESTION,
                 DOCUMENT_STUDIO_REVIEW,
                 DOCUMENT_NOTICE_FLOW_PENDING,
             }:
-                # Keep the draft resumable but leave its active conversation
-                # state when the user explicitly returns home.
+                # Leave support or a document conversation when returning home;
+                # any saved document draft remains resumable.
                 user.flow_state = NORMAL
                 db.commit()
             send_home(wa_id, user)
@@ -5381,24 +5393,7 @@ def webhook():
             user.last_payment_link = payment_link
             user.flow_state = WAITING_PAYMENT
             db.commit()
-            send_buttons(
-                wa_id,
-                t(user, "payment_waiting_help"),
-                [
-                    {
-                        "id": MORE_MENU_IDS["status"],
-                        "title": t(user, "check_payment_status"),
-                    },
-                    {
-                        "id": "payment_help",
-                        "title": t(user, "payment_help"),
-                    },
-                ],
-            )
-            send_text(
-                wa_id,
-                f"💳 {t(user, 'payment_link_text')}\n{payment_link}",
-            )
+            send_pending_payment_options(user, wa_id, booking)
             record_event(
                 "payment_link_created",
                 {

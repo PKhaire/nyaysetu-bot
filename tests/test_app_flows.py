@@ -31,6 +31,144 @@ from services import outbox_service
 WHATSAPP_SECRET = "test-whatsapp-secret"
 
 
+@pytest.mark.parametrize("go_home", [False, True])
+@pytest.mark.parametrize("choice", ["menu", "legacy", "book_now", "text"])
+def test_payment_help_does_not_capture_booking_navigation(
+    monkeypatch, app_module, client, isolated_app_db, transport_spies,
+    go_home, choice,
+):
+    _secure_whatsapp_route(monkeypatch, app_module)
+    user_id = _create_user(isolated_app_db, flow_state=app_module.NORMAL)
+    assert _signed_whatsapp_post(client, _whatsapp_payload(
+        message_id="wamid.enter-payment-help", interactive_id="payment_help",
+    )).status_code == 200
+    if go_home:
+        assert _signed_whatsapp_post(client, _whatsapp_payload(
+            message_id="wamid.leave-support-home", text="hi",
+        )).status_code == 200
+        with isolated_app_db() as db:
+            assert db.get(User, user_id).flow_state == app_module.NORMAL
+    booking_input = (
+        {"text": "book consultation"} if choice == "text" else
+        {"interactive_id": {
+            "menu": app_module.HOME_BUTTON_IDS["book"],
+            "legacy": app_module.BTN_BOOK_CONSULT,
+            "book_now": "book_now",
+        }[choice]}
+    )
+    assert _signed_whatsapp_post(client, _whatsapp_payload(
+        message_id="wamid.leave-support-book", **booking_input,
+    )).status_code == 200
+    with isolated_app_db() as db:
+        assert db.get(User, user_id).flow_state == app_module.REVIEW_SERVICE
+        assert db.query(SupportRequest).count() == 0
+        assert db.query(Booking).count() == 0
+
+
+@pytest.mark.parametrize("language,home", [
+    ("en", "home"), ("hi", "mukhya menu"), ("mr", "मुख्य मेनू"),
+])
+def test_support_home_resets_state_without_creating_ticket(
+    monkeypatch, app_module, client, isolated_app_db, transport_spies,
+    language, home,
+):
+    _secure_whatsapp_route(monkeypatch, app_module)
+    user_id = _create_user(
+        isolated_app_db, flow_state=app_module.ASK_SUPPORT_MESSAGE,
+        language=language,
+    )
+    assert _signed_whatsapp_post(client, _whatsapp_payload(
+        message_id="wamid.support-home", text=home,
+    )).status_code == 200
+    with isolated_app_db() as db:
+        assert db.get(User, user_id).flow_state == app_module.NORMAL
+        assert db.query(SupportRequest).count() == 0
+    transport_spies["home"].assert_called_once()
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+def test_support_description_and_cancel_still_work(
+    monkeypatch, app_module, client, isolated_app_db, transport_spies, cancel,
+):
+    _secure_whatsapp_route(monkeypatch, app_module)
+    user_id = _create_user(isolated_app_db, flow_state=app_module.ASK_SUPPORT_MESSAGE)
+    message = (
+        {"interactive_id": app_module.BTN_SUPPORT_CANCEL} if cancel else
+        {"text": "My payment is pending; please help me book consultation"}
+    )
+    assert _signed_whatsapp_post(client, _whatsapp_payload(
+        message_id="wamid.support-submit-or-cancel", **message,
+    )).status_code == 200
+    with isolated_app_db() as db:
+        assert db.get(User, user_id).flow_state == app_module.NORMAL
+        assert db.query(SupportRequest).count() == (0 if cancel else 1)
+        if not cancel:
+            assert db.query(SupportRequest).one().message == message["text"]
+
+
+@pytest.mark.parametrize("paid", [False, True])
+@pytest.mark.parametrize("typed", [False, True])
+def test_leaving_support_preserves_existing_booking_guards(
+    monkeypatch, app_module, client, isolated_app_db, transport_spies, paid, typed,
+):
+    _secure_whatsapp_route(monkeypatch, app_module)
+    user_id = _create_user(
+        isolated_app_db, flow_state=app_module.ASK_SUPPORT_MESSAGE,
+        last_payment_link="https://example.test/existing-payment",
+    )
+    with isolated_app_db() as db:
+        user = db.get(User, user_id)
+        db.add(Booking(
+            whatsapp_id=user.whatsapp_id, phone=user.whatsapp_id, name=user.name,
+            state_name="Maharashtra", district_name="Pune", category="Civil",
+            subcategory="Other", date=date(2099, 8, 3), slot_code="10_11",
+            slot_readable="10 AM", amount=499,
+            status=BookingStatus.PAID if paid else BookingStatus.PENDING,
+        ))
+        db.commit()
+    message = (
+        {"text": "book consultation"} if typed else
+        {"interactive_id": app_module.HOME_BUTTON_IDS["book"]}
+    )
+    assert _signed_whatsapp_post(client, _whatsapp_payload(
+        message_id="wamid.support-existing-booking", **message,
+    )).status_code == 200
+    with isolated_app_db() as db:
+        assert db.get(User, user_id).flow_state == (
+            app_module.PAYMENT_CONFIRMED if paid else app_module.WAITING_PAYMENT
+        )
+        assert db.query(Booking).count() == 1
+        assert db.query(SupportRequest).count() == 0
+        assert db.get(User, user_id).last_payment_link == "https://example.test/existing-payment"
+
+
+@pytest.mark.parametrize("language", ["en", "hi", "mr"])
+def test_pending_payment_link_precedes_status_and_help(
+    app_module, transport_spies, language,
+):
+    delivery = MagicMock()
+    delivery.attach_mock(transport_spies["text"], "text")
+    delivery.attach_mock(transport_spies["buttons"], "buttons")
+    user = SimpleNamespace(language=language, last_payment_link="https://example.test/payment")
+    app_module.send_pending_payment_options(user, "919911112222", object())
+    assert [call[0] for call in delivery.mock_calls] == ["text", "buttons"]
+    assert user.last_payment_link in delivery.mock_calls[0].args[1]
+    assert [button["id"] for button in delivery.mock_calls[1].args[2]] == [
+        app_module.MORE_MENU_IDS["status"], "payment_help",
+    ]
+
+
+def test_missing_payment_link_still_offers_status_and_support(
+    app_module, transport_spies,
+):
+    user = SimpleNamespace(language="en", last_payment_link=None)
+    app_module.send_pending_payment_options(user, "919911112222", object())
+    transport_spies["text"].assert_not_called()
+    assert [button["id"] for button in transport_spies["buttons"].call_args.args[2]] == [
+        app_module.MORE_MENU_IDS["status"], "payment_help",
+    ]
+
+
 def test_completed_fulfillment_does_not_request_feedback_before_schedule(
     app_module,
     isolated_app_db,
@@ -1459,9 +1597,14 @@ def test_accepted_review_attaches_confirmed_brief_to_booking(monkeypatch, app_mo
         kwargs["db"].flush()
         return booking, "https://example.test/payment"
 
+    delivery = MagicMock()
+    delivery.attach_mock(transport_spies["text"], "text")
+    delivery.attach_mock(transport_spies["buttons"], "buttons")
     monkeypatch.setattr(app_module, "create_booking_temp", create_test_booking)
     response = _signed_whatsapp_post(client, _whatsapp_payload(message_id="wamid.accept-booking", interactive_id=app_module.BTN_REVIEW_PAY))
     assert response.status_code == 200
+    assert [call[0] for call in delivery.mock_calls] == ["text", "buttons"]
+    assert "https://example.test/payment" in delivery.mock_calls[0].args[1]
     db = isolated_app_db()
     try:
         booking = db.query(Booking).one()
