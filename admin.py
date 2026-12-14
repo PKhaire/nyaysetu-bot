@@ -1426,6 +1426,7 @@ def _serialize_fulfillment(
         "category": booking.category,
         "subcategory": booking.subcategory,
         "district": booking.district_name,
+        "whatsapp_language": user.language if user else None,
         "date": booking.date.isoformat(),
         "slot_code": booking.slot_code,
         "slot": booking.slot_readable,
@@ -1719,6 +1720,7 @@ def update_fulfillment(booking_id: int):
             ensure_booking_fulfillment(db, booking)
 
         advocate_id = body.get("advocate_id")
+        district_override = False
         if advocate_id is not None:
             try:
                 advocate_id = int(advocate_id)
@@ -1733,10 +1735,13 @@ def update_fulfillment(booking_id: int):
                 _normalized_scope_value(booking.category)
             ):
                 return jsonify({"error": "advocate_category_mismatch"}), 409
-            if _normalized_scope_value(advocate.district) != (
-                _normalized_scope_value(booking.district_name)
-            ):
-                return jsonify({"error": "advocate_district_mismatch"}), 409
+            district_override = (
+                advocate.id != fulfillment.advocate_id
+                and _normalized_scope_value(advocate.district)
+                != _normalized_scope_value(booking.district_name)
+            )
+            if district_override and body.get("district_mismatch_confirmed") is not True:
+                return jsonify({"error": "advocate_district_confirmation_required"}), 409
             fulfillment.advocate_id = advocate_id
             fulfillment.assigned_to = advocate.name
         if "assigned_to" in body and advocate_id is None:
@@ -1839,6 +1844,8 @@ def update_fulfillment(booking_id: int):
         }
         if early_completion_override:
             after["early_completion_override"] = True
+        if district_override:
+            after["district_mismatch_confirmed"] = True
         _audit(
             db,
             action="fulfillment.update",

@@ -143,21 +143,26 @@ function populateStatusOptions(item) {
   }));
 }
 
+function normalizeAssignmentValue(value) {
+  return String(value || "").trim().replace(/\s+/g, " ").toLocaleLowerCase();
+}
+
+function displayClientLanguage(value) {
+  return ({ en: "English", hi: "Hindi / Hinglish", mr: "Marathi" })[normalizeAssignmentValue(value)] || value || "Not recorded";
+}
+
 function populateAdvocateOptions(selectedId = null) {
   const options = [node("option", "", "Select a verified advocate")];
   options[0].value = "";
-  const normalizeScope = (value) => String(value || "").trim().replace(/\s+/g, " ").toLocaleLowerCase();
-  const bookingCategory = normalizeScope(state.selected?.category);
-  const bookingDistrict = normalizeScope(state.selected?.district);
+  const bookingCategory = normalizeAssignmentValue(state.selected?.category);
   const eligibleAdvocates = state.advocates.filter((item) => (
     item.assignment_eligible
-    && normalizeScope(item.category) === bookingCategory
-    && normalizeScope(item.district) === bookingDistrict
+    && normalizeAssignmentValue(item.category) === bookingCategory
   ));
   for (const advocate of eligibleAdvocates) {
     const option = node(
       "option", "",
-      `${advocate.name} · ${advocate.bar_registration_number} · ${advocate.district}`
+      `${advocate.name} · ${advocate.bar_registration_number} · ${advocate.district || "District unknown"} · Languages: ${advocate.languages || "Not recorded"}`
     );
     option.value = String(advocate.id);
     option.selected = Number(selectedId) === advocate.id;
@@ -229,7 +234,7 @@ function openDialog(item) {
   state.selected = item;
   elements.dialogBookingId.value = item.booking_id;
   elements.dialogTitle.textContent = `Booking #${item.booking_id}`;
-  elements.dialogContext.textContent = `${item.name || "Client"} · ${formatDate(item.date)} · ${item.slot || "Time not set"} · ${item.category || "Legal consultation"}`;
+  elements.dialogContext.textContent = `${item.name || "Client"} · ${formatDate(item.date)} · ${item.slot || "Time not set"} · ${item.category || "Legal consultation"} · Client district: ${item.district || "Not recorded"} · WhatsApp language (assumed consultation language): ${displayClientLanguage(item.whatsapp_language)}`;
   populateAdvocateOptions(item.advocate_id);
   elements.dialogNotes.value = item.operator_notes || "";
   elements.earlyCompletionOverride.checked = false;
@@ -269,6 +274,21 @@ async function saveAppointment(event) {
     advocate_id: elements.dialogAdvocate.value || null,
     operator_notes: elements.dialogNotes.value.trim(),
   };
+  const selectedAdvocate = state.advocates.find(
+    (advocate) => String(advocate.id) === String(payload.advocate_id)
+  );
+  const changingAdvocate = selectedAdvocate && Number(item.advocate_id) !== selectedAdvocate.id;
+  if (changingAdvocate && normalizeAssignmentValue(selectedAdvocate.district) !== normalizeAssignmentValue(item.district)) {
+    if (!window.confirm(`The advocate's district (${selectedAdvocate.district || "not recorded"}) differs from the client's district (${item.district || "not recorded"}). Confirm the advocate can handle this matter before continuing.`)) return;
+    payload.district_mismatch_confirmed = true;
+  }
+  if (changingAdvocate && item.whatsapp_language && selectedAdvocate.languages) {
+    const language = normalizeAssignmentValue(item.whatsapp_language);
+    const aliases = ({ en: ["english", "en"], hi: ["hindi", "hinglish", "hi"], mr: ["marathi", "mr"] })[language] || [language];
+    const languages = normalizeAssignmentValue(selectedAdvocate.languages).split(/[,;/]+/).map((value) => value.trim());
+    const matches = aliases.some((alias) => languages.includes(alias));
+    if (!matches && !window.confirm(`Client WhatsApp language: ${displayClientLanguage(item.whatsapp_language)}. Advocate languages: ${selectedAdvocate.languages}. Confirm the consultation language with both parties before continuing.`)) return;
+  }
   if (status === "COMPLETED" && elements.earlyCompletionOverride.checked) {
     payload.early_completion_override = true;
   }
