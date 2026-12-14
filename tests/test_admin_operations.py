@@ -1187,7 +1187,7 @@ def test_paid_consultation_assignment_rejects_unverified_advocate(
     ("category", "district", "expected_error"),
     [
         ("Criminal", "Pune", "advocate_category_mismatch"),
-        ("Family", "Nashik", "advocate_district_mismatch"),
+        ("Family", "Nashik", "advocate_district_confirmation_required"),
     ],
 )
 def test_paid_consultation_assignment_rejects_scope_mismatch(
@@ -1237,6 +1237,40 @@ def test_paid_consultation_assignment_rejects_scope_mismatch(
         assert fulfillment.status == "UNASSIGNED"
         assert fulfillment.advocate_id is None
         assert db.query(AdminAuditEvent).count() == 0
+    finally:
+        db.close()
+
+
+def test_cross_district_assignment_requires_confirmation_and_audits_it(client, admin_db):
+    seeded = _seed_operations(admin_db)
+    db = admin_db()
+    try:
+        advocate = db.get(Advocate, seeded["advocate_id"])
+        advocate.district = "Nashik"
+        user = db.query(User).filter(User.case_id == "NS-ADMIN01").one()
+        user.language = "mr"
+        db.commit()
+    finally:
+        db.close()
+
+    queue = client.get("/admin/fulfillments", headers=_headers()).get_json()
+    assert queue["items"][0]["whatsapp_language"] == "mr"
+    payload = {"status": "ASSIGNED", "advocate_id": seeded["advocate_id"]}
+    denied = client.patch(
+        f"/admin/fulfillments/{seeded['booking_id']}", headers=_headers(), json=payload
+    )
+    assert denied.status_code == 409
+    assert denied.get_json()["error"] == "advocate_district_confirmation_required"
+    payload["district_mismatch_confirmed"] = True
+    accepted = client.patch(
+        f"/admin/fulfillments/{seeded['booking_id']}", headers=_headers(), json=payload
+    )
+    assert accepted.status_code == 200
+    assert accepted.get_json()["item"]["advocate_id"] == seeded["advocate_id"]
+    db = admin_db()
+    try:
+        audit = db.query(AdminAuditEvent).filter_by(action="fulfillment.update").one()
+        assert '"district_mismatch_confirmed": true' in audit.after_json
     finally:
         db.close()
 

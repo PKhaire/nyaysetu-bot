@@ -295,6 +295,14 @@ trail. A request header cannot impersonate another actor in a browser session.
 Operators register and select only active, verified advocates, assign the paid
 matter, and manually contact the advocate and client. Each contact attempt is
 recorded with party, channel, outcome, notes, and an optional follow-up time.
+The assignment selector shows eligible advocates in the matching practice
+category across districts, together with their recorded languages. It shows the
+client's current WhatsApp language as an assumed consultation language, not a
+separately confirmed preference. A new cross-district assignment requires
+explicit acknowledgement and records that acknowledgement in the audit.
+Language differences prompt an operator confirmation in the browser; neither
+the displayed language nor the district indicates professional eligibility or
+availability. Operators still independently check suitability and conflicts.
 This release therefore does not depend on approval of outbound Meta WhatsApp
 templates. Operators can then confirm arrangements, record a capacity-checked
 reschedule, or record an allowed exception/final outcome. Completion is always
