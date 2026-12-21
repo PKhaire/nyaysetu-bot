@@ -1382,9 +1382,125 @@ def test_primary_choice_accepts_typed_booking_and_legal_question(
     assert question_response.status_code == 200
     db = isolated_app_db()
     try:
-        assert db.get(User, user_id).flow_state == app_module.ASK_AI_CONSENT
+        assert db.get(User, user_id).flow_state == app_module.NORMAL
     finally:
         db.close()
+    assert transport_spies["buttons"].call_args.args[1] == app_module.t(
+        SimpleNamespace(language="en"), "ai_paused_notice"
+    )
+
+
+@pytest.mark.parametrize("language", ["en", "hi", "mr"])
+@pytest.mark.parametrize("choice", ["home_ai", "opt_ai", "legacy"])
+def test_ai_selection_always_shows_localized_notice(
+    monkeypatch, app_module, client, isolated_app_db, transport_spies,
+    language, choice,
+):
+    _secure_whatsapp_route(monkeypatch, app_module)
+    user_id = _create_user(isolated_app_db, flow_state=app_module.NORMAL,
+                           language=language, ai_enabled=True)
+    button = app_module.BTN_ASK_AI if choice == "legacy" else choice
+    for index in range(2):
+        response = _signed_whatsapp_post(client, _whatsapp_payload(
+            message_id=f"wamid.ai-paused-{index}", interactive_id=button,
+        ))
+        assert response.status_code == 200
+    assert transport_spies["buttons"].call_count == 2
+    _, notice, buttons = transport_spies["buttons"].call_args.args
+    assert notice == app_module.t(SimpleNamespace(language=language), "ai_paused_notice")
+    assert [item["id"] for item in buttons] == ["home_book", "ai_notice_home"]
+    assert all(len(item["title"]) <= 20 for item in buttons)
+    with isolated_app_db() as db:
+        assert db.get(User, user_id).ai_enabled is False
+
+
+@pytest.mark.parametrize("state", ["NORMAL", "ASK_AI_CONSENT"])
+def test_existing_ai_state_does_not_generate_answers(
+    monkeypatch, app_module, client, isolated_app_db, transport_spies, state,
+):
+    _secure_whatsapp_route(monkeypatch, app_module)
+    user_id = _create_user(isolated_app_db, flow_state=getattr(app_module, state),
+                           ai_enabled=True)
+    message = ({"interactive_id": app_module.BTN_AI_CONSENT}
+               if state == "ASK_AI_CONSENT" else {"text": "My legal question"})
+    response = _signed_whatsapp_post(client, _whatsapp_payload(
+        message_id="wamid.existing-ai-state", **message,
+    ))
+    assert response.status_code == 200
+    assert transport_spies["buttons"].call_args.args[1] == app_module.t(
+        SimpleNamespace(language="en"), "ai_paused_notice"
+    )
+    with isolated_app_db() as db:
+        user = db.get(User, user_id)
+        assert user.ai_enabled is False
+        assert user.flow_state == app_module.NORMAL
+        assert db.query(UserConsent).filter_by(purpose="AI_PROCESSING").count() == 0
+
+
+def test_ai_selection_leaves_support_without_creating_ticket(
+    monkeypatch, app_module, client, isolated_app_db, transport_spies,
+):
+    _secure_whatsapp_route(monkeypatch, app_module)
+    user_id = _create_user(isolated_app_db, flow_state=app_module.ASK_SUPPORT_MESSAGE)
+    response = _signed_whatsapp_post(client, _whatsapp_payload(
+        message_id="wamid.support-ai-choice", interactive_id="home_ai",
+    ))
+    assert response.status_code == 200
+    assert transport_spies["buttons"].call_args.args[1] == app_module.t(
+        SimpleNamespace(language="en"), "ai_paused_notice"
+    )
+    with isolated_app_db() as db:
+        assert db.get(User, user_id).flow_state == app_module.NORMAL
+        assert db.query(SupportRequest).count() == 0
+
+
+def test_ai_notice_booking_and_home_buttons(
+    monkeypatch, app_module, client, isolated_app_db, transport_spies,
+):
+    _secure_whatsapp_route(monkeypatch, app_module)
+    user_id = _create_user(isolated_app_db, flow_state=app_module.NORMAL)
+    for index, choice in enumerate(("home_ai", "ai_notice_home", "home_ai", "home_book")):
+        assert _signed_whatsapp_post(client, _whatsapp_payload(
+            message_id=f"wamid.notice-navigation-{index}", interactive_id=choice,
+        )).status_code == 200
+    transport_spies["home"].assert_called_once()
+    with isolated_app_db() as db:
+        assert db.get(User, user_id).flow_state == app_module.REVIEW_SERVICE
+        assert db.query(Booking).count() == 0
+
+
+def test_paid_session_ai_paused_without_changing_booking(
+    monkeypatch, app_module, client, isolated_app_db, transport_spies,
+):
+    _secure_whatsapp_route(monkeypatch, app_module)
+    user_id = _create_user(isolated_app_db, flow_state=app_module.PAYMENT_CONFIRMED,
+                           ai_enabled=True)
+    with isolated_app_db() as db:
+        user = db.get(User, user_id)
+        db.add(Booking(whatsapp_id=user.whatsapp_id, phone=user.whatsapp_id,
+            name=user.name, state_name="Maharashtra", district_name="Pune",
+            category="property", subcategory="other", date=date(2099, 8, 3),
+            slot_code="10_11", slot_readable="10 AM", amount=499,
+            status=BookingStatus.PAID))
+        db.commit()
+    response = _signed_whatsapp_post(client, _whatsapp_payload(
+        message_id="wamid.paid-ai-paused", text="My legal question",
+    ))
+    assert response.status_code == 200
+    assert transport_spies["buttons"].call_args.args[1] == app_module.t(
+        SimpleNamespace(language="en"), "ai_paused_notice"
+    )
+    with isolated_app_db() as db:
+        assert db.get(User, user_id).flow_state == app_module.PAYMENT_CONFIRMED
+        assert db.get(User, user_id).ai_enabled is False
+        assert db.query(Booking).one().status == BookingStatus.PAID
+    receipt = MagicMock()
+    monkeypatch.setattr(app_module, "send_payment_receipt_again", receipt)
+    response = _signed_whatsapp_post(client, _whatsapp_payload(
+        message_id="wamid.paid-receipt-after-notice", text="receipt",
+    ))
+    assert response.status_code == 200
+    receipt.assert_called_once()
 
 
 def test_unknown_normal_message_returns_visible_recovery_menu(

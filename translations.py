@@ -16,6 +16,9 @@ TRANSLATIONS = {
         # ---------- LEGAL GUIDANCE ----------
         "ask_ai_or_book": "How would you like to proceed?",
         "ask_ai": "Ask a Legal Question",
+        "ai_paused_notice": ("*Important notice*\n\nAI legal questions are temporarily unavailable. AI answers may be incorrect or incomplete, so we’re working to improve this service.\n\nFor advice about your legal matter, you can book a paid consultation with an advocate."),
+        "ai_paused_book": "Book consultation",
+        "ai_paused_home": "Return home",
         "ask_ai_prompt": "Please type your legal query",
         "ai_cooldown": "Please wait for a moment before sending another message.",
         "book_consult": "Book Consultation",
@@ -33,7 +36,7 @@ TRANSLATIONS = {
         ),
                 
         "post_payment_ai_start": (
-            "🤖 You can now ask your legal question."
+            "Your consultation is confirmed. Type RECEIPT for your receipt."
         ),
         
         "consultation_expired": (
@@ -44,7 +47,7 @@ TRANSLATIONS = {
         "consultation_already_confirmed": (
             "✅ Your consultation is confirmed.\n\n"
             "📄 Type RECEIPT for your receipt.\n"
-            "💬 You may ask questions to prepare."
+            "Please keep your appointment details for the consultation."
         ),
         "consultation_assistant_header": "Consultation Assistant",  
         "soft_booking_prompt": (
@@ -209,8 +212,8 @@ TRANSLATIONS = {
         # ---------- HOME & SELF-SERVICE ----------
         "home_menu": (
             "How can I help today?\n\n"
-            "You can ask a general legal question, book a consultation, or open "
-            "self-service options."
+            "You can book a consultation or open self-service options. "
+            "AI legal questions are temporarily unavailable."
         ),
         "more_options": "More Options",
         "more_menu_header": "NyaySetu Services",
@@ -258,8 +261,8 @@ TRANSLATIONS = {
         # ---------- GUIDES, PRIVACY & SUPPORT ----------
         "guide_row_description": "General information and next steps",
         "guide_language_note": (
-            "This guide is currently shown in English. Ask a legal question if you "
-            "would like a simpler explanation in your selected language."
+            "This guide is currently shown in English. Contact support if you "
+            "need help navigating the service."
         ),
         "guide_disclaimer": (
             "General legal information only—not legal advice. Rules and deadlines can "
@@ -386,6 +389,9 @@ TRANSLATIONS = {
         # ---------- LEGAL GUIDANCE ----------
         "ask_ai_or_book": "Aap kaise aage badhna chahenge?",
         "ask_ai": "Legal Sawal Poochho",
+        "ai_paused_notice": ("*Zaruri soochna*\n\nAI se legal sawaal poochhne ki suvidha filhaal uplabdh nahi hai. AI ke jawab galat ya adhure ho sakte hain, isliye hum is suvidha ko behtar banane par kaam kar rahe hain.\n\nApne legal matter par salah ke liye aap paid advocate consultation book kar sakte hain."),
+        "ai_paused_book": "Salah book karein",
+        "ai_paused_home": "Home par wapas",
         "ask_ai_prompt": "Kripya apna legal prashn darj karein",
         "ai_cooldown": "Kripya agla message bhejne se pehle thoda intezaar karein.",
         "book_consult": "Book Consultation",
@@ -403,7 +409,7 @@ TRANSLATIONS = {
         ),
         
         "post_payment_ai_start": (
-            "🤖 Ab aap apna legal prashn pooch sakte hain."
+            "Aapki consultation confirm hai. Receipt ke liye RECEIPT type karein."
         ),
         
         "consultation_expired": (
@@ -414,7 +420,7 @@ TRANSLATIONS = {
         "consultation_already_confirmed": (
             "✅ Aapki consultation confirm ho chuki hai.\n\n"
             "📄 Receipt ke liye RECEIPT type karein.\n"
-            "💬 Aap prashn pooch sakte hain."
+            "Consultation ke liye apni appointment details sambhal kar rakhein."
         ),
         "consultation_assistant_header": "Consultation Taiyari Assistant",        
         "soft_booking_prompt": (
@@ -577,8 +583,8 @@ TRANSLATIONS = {
         # ---------- HOME & SELF-SERVICE ----------
         "home_menu": (
             "Aaj main aapki kaise madad kar sakta hoon?\n\n"
-            "Aap general legal sawaal poochh sakte hain, consultation book kar sakte "
-            "hain, ya self-service options khol sakte hain."
+            "Aap consultation book kar sakte hain ya self-service options khol sakte hain. "
+            "AI legal sawaal filhaal uplabdh nahi hain."
         ),
         "more_options": "More Options",
         "more_menu_header": "NyaySetu Services",
@@ -626,8 +632,8 @@ TRANSLATIONS = {
         # ---------- GUIDES, PRIVACY & SUPPORT ----------
         "guide_row_description": "General information aur next steps",
         "guide_language_note": (
-            "Yeh guide abhi English mein hai. Selected language mein simple explanation "
-            "ke liye legal sawaal poochhein."
+            "Yeh guide abhi English mein hai. Service samajhne ke liye support se "
+            "sampark karein."
         ),
         "guide_disclaimer": (
             "Yeh sirf general legal information hai, legal advice nahi. Facts aur current "
@@ -753,6 +759,9 @@ TRANSLATIONS = {
         # ---------- LEGAL GUIDANCE ----------
         "ask_ai_or_book": "आपण पुढे कसे जायचे आहे?",
         "ask_ai": "कायदेशीर प्रश्न",
+        "ai_paused_notice": ("*महत्त्वाची सूचना*\n\nAI ला कायदेशीर प्रश्न विचारण्याची सुविधा सध्या उपलब्ध नाही. AI ची उत्तरे चुकीची किंवा अपुरी असू शकतात, त्यामुळे आम्ही ही सुविधा सुधारण्यावर काम करत आहोत.\n\nतुमच्या कायदेशीर प्रकरणाबाबत सल्ल्यासाठी तुम्ही शुल्क भरून वकिलांची सल्लामसलत बुक करू शकता."),
+        "ai_paused_book": "सल्ला बुक करा",
+        "ai_paused_home": "मुख्य मेनू",
         "ask_ai_prompt": "कृपया आपला कायदेशीर प्रश्न लिहा",
         "ai_cooldown": "कृपया पुढील संदेश पाठवण्यापूर्वी थोडा वेळ थांबा.",
         "book_consult": "सल्लामसलत बुक करा",
@@ -770,7 +779,7 @@ TRANSLATIONS = {
         ),
         
         "post_payment_ai_start": (
-            "🤖 आता आपण आपला कायदेशीर प्रश्न विचारू शकता."
+            "आपली सल्लामसलत निश्चित आहे. पावतीसाठी RECEIPT टाइप करा."
         ),
         
         "consultation_expired": (
@@ -781,7 +790,7 @@ TRANSLATIONS = {
         "consultation_already_confirmed": (
             "✅ आपली सल्लामसलत निश्चित झाली आहे.\n\n"
             "📄 पावतीसाठी RECEIPT टाइप करा.\n"
-            "💬 आपण प्रश्न विचारू शकता."
+            "सल्लामसलतीसाठी अपॉइंटमेंटचे तपशील जपून ठेवा."
         ),
         "consultation_assistant_header": "सल्लामसलत तयारी सहाय्यक",
         
@@ -945,8 +954,8 @@ TRANSLATIONS = {
         # ---------- HOME & SELF-SERVICE ----------
         "home_menu": (
             "आज मी आपली कशी मदत करू शकतो?\n\n"
-            "आपण सामान्य कायदेशीर प्रश्न विचारू शकता, सल्लामसलत बुक करू शकता किंवा "
-            "स्वयं-सेवा पर्याय उघडू शकता."
+            "आपण सल्लामसलत बुक करू शकता किंवा स्वयं-सेवा पर्याय उघडू शकता. "
+            "AI ला कायदेशीर प्रश्न विचारण्याची सुविधा सध्या उपलब्ध नाही."
         ),
         "more_options": "अधिक पर्याय",
         "more_menu_header": "न्यायसेतू सेवा",
@@ -994,8 +1003,8 @@ TRANSLATIONS = {
         # ---------- GUIDES, PRIVACY & SUPPORT ----------
         "guide_row_description": "सामान्य माहिती आणि पुढील टप्पे",
         "guide_language_note": (
-            "हा मार्गदर्शक सध्या इंग्रजीत आहे. निवडलेल्या भाषेत सोपे स्पष्टीकरण "
-            "हवे असल्यास कायदेशीर प्रश्न विचारा."
+            "हा मार्गदर्शक सध्या इंग्रजीत आहे. सेवा वापरण्यास मदत हवी असल्यास "
+            "सपोर्टशी संपर्क साधा."
         ),
         "guide_disclaimer": (
             "ही फक्त सामान्य कायदेशीर माहिती आहे, कायदेशीर सल्ला नाही. तथ्ये आणि "
