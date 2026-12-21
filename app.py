@@ -137,7 +137,6 @@ from services.whatsapp_service import (
 )
 from services.receipt_service import generate_pdf_receipt
 from services.admin_identity_service import admin_identity_readiness
-from services.ai_router import ai_reply_router
 from services.booking_service import (
     IST,
     SLOT_START_HOUR,
@@ -1480,6 +1479,22 @@ def begin_ai_consent(db, user, wa_id) -> None:
         [
             {"id": BTN_AI_CONSENT, "title": t(user, "ai_consent_accept")},
             {"id": BTN_AI_DECLINE, "title": t(user, "ai_consent_decline")},
+        ],
+    )
+
+
+def send_ai_unavailable(db, user, wa_id) -> None:
+    """Stop AI conversations while preserving any active booking state."""
+    user.ai_enabled = False
+    if user.flow_state in {ASK_AI_CONSENT, ASK_AI_OR_BOOK}:
+        user.flow_state = NORMAL
+    db.commit()
+    send_buttons(
+        wa_id,
+        t(user, "ai_paused_notice"),
+        [
+            {"id": HOME_BUTTON_IDS["book"], "title": t(user, "ai_paused_book")},
+            {"id": "ai_notice_home", "title": t(user, "ai_paused_home")},
         ],
     )
 
@@ -3210,6 +3225,22 @@ def webhook():
                 interactive_id = HOME_BUTTON_IDS["book"]
             db.commit()
 
+        if interactive_id in {HOME_BUTTON_IDS["ask_ai"], BTN_ASK_AI, "opt_ai"}:
+            if user.flow_state in {
+                ASK_SUPPORT_MESSAGE,
+                DOCUMENT_STUDIO_QUESTION,
+                DOCUMENT_STUDIO_REVIEW,
+                DOCUMENT_STUDIO_EDIT_SECTION,
+                DOCUMENT_NOTICE_FLOW_PENDING,
+            }:
+                user.flow_state = NORMAL
+            send_ai_unavailable(db, user, wa_id)
+            return jsonify({"status": "ok"}), 200
+
+        if interactive_id == "ai_notice_home":
+            send_home(wa_id, user)
+            return jsonify({"status": "ok"}), 200
+
         if user.welcome_sent and lower_text in HOME_KEYWORDS:
             if user.flow_state in {
                 ASK_SUPPORT_MESSAGE,
@@ -4203,23 +4234,6 @@ def webhook():
             return jsonify({"status": "ok"}), 200
 
         if interactive_id in {
-            HOME_BUTTON_IDS["ask_ai"],
-            BTN_ASK_AI,
-        }:
-            pending_booking = latest_booking_with_statuses(
-                db,
-                wa_id,
-                (BookingStatus.PENDING,),
-            )
-            if pending_booking:
-                user.flow_state = WAITING_PAYMENT
-                db.commit()
-                send_pending_payment_options(user, wa_id, pending_booking)
-                return jsonify({"status": "ok"}), 200
-            begin_ai_consent(db, user, wa_id)
-            return jsonify({"status": "ok"}), 200
-
-        if interactive_id in {
             HOME_BUTTON_IDS["book"],
             BTN_BOOK_CONSULT,
             "book_now",
@@ -4237,7 +4251,7 @@ def webhook():
                     wa_id,
                     booking_status_message(user, active_paid_booking),
                 )
-                send_text(wa_id, t(user, "post_payment_ai_start"))
+                send_home(wa_id, user)
                 return jsonify({"status": "ok"}), 200
 
             pending_booking = latest_booking_with_statuses(
@@ -4258,55 +4272,7 @@ def webhook():
             return jsonify({"status": "ok"}), 200
 
         if user.flow_state == ASK_AI_CONSENT:
-            if interactive_id == BTN_AI_CONSENT:
-                paid_booking = latest_booking_with_statuses(
-                    db,
-                    wa_id,
-                    (BookingStatus.PAID,),
-                )
-                _, paid_booking_end = get_booking_window(paid_booking)
-                paid_session_active = bool(
-                    paid_booking_end
-                    and datetime.now(IST) <= paid_booking_end
-                )
-                user.ai_enabled = True
-                user.flow_state = (
-                    PAYMENT_CONFIRMED if paid_session_active else NORMAL
-                )
-                record_user_consent(
-                    db,
-                    user,
-                    purpose="AI_PROCESSING",
-                    policy_version=AI_CONSENT_VERSION,
-                )
-                db.commit()
-                record_event(
-                    "ai_consent_granted",
-                    {"context": "paid" if paid_session_active else "free"},
-                    user_id=user.id,
-                )
-                send_text(
-                    wa_id,
-                    t(
-                        user,
-                        (
-                            "post_payment_ai_start"
-                            if paid_session_active
-                            else "ask_ai_prompt"
-                        ),
-                    ),
-                )
-                return jsonify({"status": "ok"}), 200
-
-            if interactive_id == BTN_AI_DECLINE:
-                user.ai_enabled = False
-                user.flow_state = NORMAL
-                db.commit()
-                record_event("ai_consent_declined", user_id=user.id)
-                send_home(wa_id, user)
-                return jsonify({"status": "ok"}), 200
-
-            begin_ai_consent(db, user, wa_id)
+            send_ai_unavailable(db, user, wa_id)
             return jsonify({"status": "ok"}), 200
 
         if user.flow_state == REVIEW_SERVICE:
@@ -4399,36 +4365,7 @@ def webhook():
                     send_payment_receipt_again(db, user, wa_id)
                     return jsonify({"status": "ok"}), 200
 
-                if not user.ai_enabled:
-                    begin_ai_consent(db, user, wa_id)
-                    return jsonify({"status": "ok"}), 200
-
-               
-                # -------------------------------------------------
-                # AI RATE LIMITING (POST-PAYMENT PROTECTION)
-                # -------------------------------------------------
-                if is_ai_rate_limited(wa_id):
-                    send_text(
-                        wa_id,
-                        t(user, "ai_post_payment_cooldown")
-                    )
-                    return jsonify({"status": "ok"}), 200
-                
-                send_typing_on(wa_id)
-                
-                try:
-                    reply = ai_reply_router(
-                        message,
-                        user,
-                        context="post_payment"
-                    )
-                finally:
-                    send_typing_off(wa_id)
-                
-                send_text(
-                    wa_id,
-                    f"🤖 {t(user, 'consultation_assistant_header')}\n\n{reply}"
-                )
+                send_ai_unavailable(db, user, wa_id)
                 
                 return jsonify({"status": "ok"}), 200
             
@@ -4557,7 +4494,7 @@ def webhook():
             if interactive_id == "opt_ai" or (
                 interactive_id is None and bool(lower_text)
             ):
-                begin_ai_consent(db, user, wa_id)
+                send_ai_unavailable(db, user, wa_id)
                 return jsonify({"status": "ok"}), 200
 
         # ===============================
@@ -4574,56 +4511,7 @@ def webhook():
         # FREE AI CHAT
         # ===============================
         if user.flow_state == NORMAL and user.ai_enabled:
-        
-            if not text_body:
-                return jsonify({"status": "ignored"}), 200
-        
-            # -------------------------------------------------
-            # FREE LIMIT CHECK
-            # -------------------------------------------------
-            if user.free_ai_count >= FREE_AI_LIMIT:
-                send_buttons(
-                    wa_id,
-                    t(user, "free_limit_reached"),
-                    [{"id": "book_now", "title": t(user, "book_consult")}],
-                )
-                return jsonify({"status": "ok"}), 200
-        
-            # -------------------------------------------------
-            # AI RATE LIMITING
-            # -------------------------------------------------
-            if is_ai_rate_limited(wa_id):
-                send_text(wa_id, t(user, "ai_cooldown"))
-                return jsonify({"status": "ok"}), 200
-        
-            send_typing_on(wa_id)
-        
-            try:
-                reply = ai_reply_router(text_body, user)
-            finally:
-                send_typing_off(wa_id)
-        
-            user.free_ai_count += 1
-            db.commit()
-        
-            # -------------------------------------------------
-            # SOFT BOOKING PROMPT (WITH BUTTON)
-            # -------------------------------------------------
-            if user.free_ai_count == FREE_AI_SOFT_PROMPT_AT:
-            
-                send_text(wa_id, reply)            
-                send_buttons(
-                    wa_id,
-                    t(user, "soft_booking_prompt"),
-                    [
-                        {"id": "book_now", "title": t(user, "book_consult")}
-                    ],
-                )
-            
-                return jsonify({"status": "ok"}), 200
-            
-            # Normal reply
-            send_text(wa_id, reply)
+            send_ai_unavailable(db, user, wa_id)
             return jsonify({"status": "ok"}), 200
 
         # =================================================
